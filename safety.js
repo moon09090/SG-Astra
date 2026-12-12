@@ -24,7 +24,7 @@ async function eraseUser(id){if(!confirm("Permanently erase "+id+"’s account a
  try{if(stu){await Sync.revoke("student",id);await Sync.revoke("parent",id)}else if(tea)await Sync.revoke("teacher",id)}catch(x){S.msg="Couldn’t remove the login: "+Sync.errText(x);return R()}
  db.students=db.students.filter(x=>x.id!=id);db.teachers=db.teachers.filter(x=>x.id!=id);
  db.doubts=db.doubts.filter(d=>d.sid!=id);db.todo=db.todo.filter(t=>t.u!=id);db.log=db.log.filter(l=>l.id!=id);db.refs=db.refs.filter(r=>r.by!=id);
- Object.keys(db.att||{}).forEach(k=>{if(k.split("|")[2]==id)delete db.att[k]});
+ Object.keys(db.att||{}).forEach(k=>{if(k.split("|")[2]==id){delete db.att[k];if(db.atts)delete db.atts[k]}});db.checkins=(db.checkins||[]).filter(c=>c.sid!=id);db.locreq=(db.locreq||[]).filter(r=>r.sid!=id);db.live=(db.live||[]).filter(l=>l.sid!=id);
  db.hw.forEach(h=>{if(h.sub)delete h.sub[id]});db.tests.forEach(t=>{if(t.res)delete t.res[id]});db.batches.forEach(b=>{b.sids=(b.sids||[]).filter(s=>s!=id)});
  db.delreq=(db.delreq||[]).filter(r=>r.by!=id);sv();S.msg="Erased "+id+" ✅";R()}
 Object.assign(window,{openLegal,privCard,askDelete,reportAI,aiReport,safetyV,repDismiss,delDismiss,eraseUser});

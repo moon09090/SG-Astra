@@ -1,0 +1,9 @@
+CLOUD FUNCTIONS - needs the Firebase Blaze plan (pay-as-you-go, free quota covers a school-size app).
+1. Firebase console > Upgrade > Blaze. Add a budget alert (for example Rs 100) so you are warned about any spend.
+2. Firebase console > Project settings > Service accounts > Generate new private key. In Google Cloud console > IAM give that
+   service account these roles: Firebase Admin, Cloud Functions Admin, Service Account User.
+3. GitHub repo > Settings > Secrets > Actions > New secret  FIREBASE_SERVICE_ACCOUNT  = the whole JSON file text.
+4. Create .github/workflows/firebase-deploy.yml from the firebase-deploy.yml file in this package, then run it
+   (Actions > Deploy Firebase > Run workflow). It publishes the rules and the functions.
+5. Put your google-services.json (Firebase > Project settings > your Android app) in the repo root so the next app build
+   turns push notifications on.

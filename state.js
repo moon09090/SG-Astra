@@ -2,7 +2,7 @@ const TH=[["Noir & Gold", "#0b0b0d", "#1a1a20", "#d4af37", "#f1d98a", "", "dark"
 const MODELS=["openai/gpt-4o-mini","anthropic/claude-3.5-sonnet","google/gemini-2.0-flash-001","deepseek/deepseek-chat","meta-llama/llama-3.3-70b-instruct:free"];
 const def=()=>({teachers:[],students:[],batches:[],hw:[],tests:[],ann:[],att:{},fees:[],doubts:[],set:{theme:0,upi:"",payee:"SG Astra",key:"",model:MODELS[0]}});
 let db;try{db=def();const l=JSON.parse(localStorage.getItem("sga2")||localStorage.getItem("sga")||"null");if(l&&l.set)db.set=Object.assign(db.set,l.set)}catch(x){db=def()}
-db.lib=db.lib||[];db.tt=db.tt||[];db.refs=db.refs||[];db.ev=db.ev||[];db.log=db.log||[];db.todo=db.todo||[];db.reports=db.reports||[];db.sos=db.sos||[];db.delreq=db.delreq||[];
+db.lib=db.lib||[];db.tt=db.tt||[];db.refs=db.refs||[];db.ev=db.ev||[];db.log=db.log||[];db.todo=db.todo||[];db.reports=db.reports||[];db.sos=db.sos||[];db.checkins=db.checkins||[];db.locreq=db.locreq||[];db.live=db.live||[];db.atts=db.atts||{};db.delreq=db.delreq||[];
 const sv=()=>{try{window.Sync&&Sync.flush()}catch(x){console.error(x)}try{localStorage.setItem("sga2",JSON.stringify({set:db.set}))}catch(x){}};
 const e=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const v=i=>(document.getElementById(i)?.value||"").trim();
@@ -10,7 +10,7 @@ const cl=s=>s.replace(/[^A-Za-z0-9_-]/g,"");
 const uid=()=>Math.random().toString(36).slice(2,8);
 const today=()=>new Date().toISOString().slice(0,10);
 let S={r:null,u:null,t:0,lr:"student",gen:null,take:null,wa:[],msg:""};
-const TABS={admin:["Home","Emergency","Automation","Search","Teachers","Students","Pay","Notice","Reports","Events","Library","Timetable","Leaders","Theme","AI","Activity","Safety","Backup"],teacher:["Dashboard","Emergency","Automation","Search","Batches","Homework","Tests","Attend","Doubts","Events","Library","Timetable","Leaders","History","Notice"],student:["Home","Planner","Toolkit","Tests","Weak Topics","Doubts","Leaders","Events","Library","Timetable","Refer","History","Pay"],parent:["Progress","Pay","Notice","Events","Timetable","History"]};
+const TABS={admin:["Home","Emergency","Automation","Search","Teachers","Students","Pay","Notice","Reports","Events","Library","Timetable","Leaders","Theme","AI","Activity","AutoAttend","Safety","Backup"],teacher:["Dashboard","Emergency","Automation","Search","Batches","Homework","Tests","Attend","Doubts","Events","Library","Timetable","Leaders","History","Notice"],student:["Home","Planner","Toolkit","Tests","Weak Topics","Doubts","Leaders","Events","Library","Timetable","Refer","History","Pay"],parent:["Progress","Pay","Notice","Events","Timetable","History"]};
 const sn=id=>db.students.find(s=>s.id==id)?.name||id;
 const sel=(id,o)=>`<select id="${id}">${o.map(x=>`<option value="${e(x[0])}">${e(x[1])}</option>`).join("")}</select>`;
 const bo=()=>db.batches.filter(b=>S.r!="teacher"||b.tid==S.u.id).map(b=>[b.id,b.name]);

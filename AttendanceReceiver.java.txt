@@ -1,0 +1,366 @@
+package com.sgastra.app;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.HandlerThread;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Wakes up a few times during each batch (even when the app is closed), takes one location fix and writes the
+ * student's check-in to the cloud. It also answers an open "locate" request from a teacher, but only inside class hours.
+ */
+public class AttendanceReceiver extends BroadcastReceiver {
+
+    static final String ACTION = "com.sgastra.app.ATT_CHECK";
+    static final String PREFS = "sga_att";
+    private static final int REQUEST_CODE = 4711;
+
+    @Override
+    public void onReceive(final Context ctx, Intent intent) {
+        String act = intent == null ? null : intent.getAction();
+        if (Intent.ACTION_BOOT_COMPLETED.equals(act)) {
+            scheduleNext(ctx);
+            return;
+        }
+        final PendingResult pr = goAsync();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    runCheck(ctx);
+                } catch (Throwable t) {
+                    // never crash the app because of a background check
+                } finally {
+                    try {
+                        scheduleNext(ctx);
+                    } catch (Throwable t) {
+                        // ignore
+                    }
+                    pr.finish();
+                }
+            }
+        }).start();
+    }
+
+    private static boolean hasDay(JSONArray days, int dow) throws Exception {
+        for (int i = 0; i < days.length(); i++) {
+            if (days.getInt(i) == dow) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isActive(JSONObject w, long now) throws Exception {
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(now);
+        int dow = c.get(Calendar.DAY_OF_WEEK) - 1;
+        int minute = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE);
+        int st = w.getInt("st");
+        int dur = w.getInt("dur");
+        return hasDay(w.getJSONArray("days"), dow) && minute >= st - 3 && minute <= st + dur;
+    }
+
+    /** Sets the next alarm: every 5 minutes from 3 minutes before the batch starts until it ends. */
+    static void scheduleNext(Context ctx) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        Intent in = new Intent(ctx, AttendanceReceiver.class);
+        in.setAction(ACTION);
+        PendingIntent pi = PendingIntent.getBroadcast(ctx, REQUEST_CODE, in, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        long best = Long.MAX_VALUE;
+        long now = System.currentTimeMillis();
+        try {
+            String w = ctx.getSharedPreferences(PREFS, 0).getString("windows", "[]");
+            JSONArray arr = new JSONArray(w);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                int st = o.getInt("st");
+                int dur = o.getInt("dur");
+                for (int d = 0; d <= 7; d++) {
+                    Calendar c = Calendar.getInstance();
+                    c.setTimeInMillis(now);
+                    c.add(Calendar.DAY_OF_YEAR, d);
+                    c.set(Calendar.HOUR_OF_DAY, 0);
+                    c.set(Calendar.MINUTE, 0);
+                    c.set(Calendar.SECOND, 0);
+                    c.set(Calendar.MILLISECOND, 0);
+                    if (!hasDay(o.getJSONArray("days"), c.get(Calendar.DAY_OF_WEEK) - 1)) {
+                        continue;
+                    }
+                    long base = c.getTimeInMillis();
+                    for (int m = st - 3; m <= st + dur; m += 5) {
+                        long t = base + m * 60000L;
+                        if (t > now + 20000L) {
+                            if (t < best) {
+                                best = t;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            best = Long.MAX_VALUE;
+        }
+        if (best == Long.MAX_VALUE) {
+            am.cancel(pi);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 31 && am.canScheduleExactAlarms()) {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, best, pi);
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, best, pi);
+        }
+    }
+
+    static void cancel(Context ctx) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        Intent in = new Intent(ctx, AttendanceReceiver.class);
+        in.setAction(ACTION);
+        am.cancel(PendingIntent.getBroadcast(ctx, REQUEST_CODE, in, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+    }
+
+    private void runCheck(Context ctx) throws Exception {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, 0);
+        String w = p.getString("windows", "[]");
+        if (w.length() < 3) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        JSONArray arr = new JSONArray(w);
+        List<JSONObject> active = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.getJSONObject(i);
+            if (isActive(o, now)) {
+                active.add(o);
+            }
+        }
+        if (active.isEmpty()) {
+            return;
+        }
+        Location loc = fix(ctx);
+        if (loc == null) {
+            return;
+        }
+        String sid = p.getString("sid", "");
+        String project = p.getString("project", "");
+        String token = p.getString("token", "");
+        String refresh = p.getString("refresh", "");
+        String key = p.getString("apiKey", "");
+        if (sid.isEmpty() || project.isEmpty()) {
+            return;
+        }
+        String fresh = refreshToken(key, refresh);
+        if (!fresh.isEmpty()) {
+            token = fresh;
+            p.edit().putString("token", fresh).apply();
+        }
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        f.setTimeZone(TimeZone.getTimeZone("UTC"));
+        String date = f.format(now);
+        boolean located = hasLocateRequest(project, token, sid, now);
+        for (JSONObject o : active) {
+            String bid = o.getString("bid");
+            double dist = meters(loc.getLatitude(), loc.getLongitude(), o.getDouble("lat"), o.getDouble("lng"));
+            boolean ok = dist - Math.min(loc.getAccuracy(), 25f) <= o.getDouble("r");
+            String id = date + "_" + bid + "_" + sid;
+            String json = String.format(Locale.US,
+                "{\"fields\":{\"_k\":{\"stringValue\":\"%s\"},\"bid\":{\"stringValue\":\"%s\"},\"sid\":{\"stringValue\":\"%s\"},\"date\":{\"stringValue\":\"%s\"},"
+                    + "\"lat\":{\"doubleValue\":%.6f},\"lng\":{\"doubleValue\":%.6f},\"acc\":{\"integerValue\":\"%d\"},\"dist\":{\"integerValue\":\"%d\"},"
+                    + "\"ok\":{\"booleanValue\":%s},\"ut\":{\"integerValue\":\"%d\"},\"src\":{\"stringValue\":\"bg\"}}}",
+                id, bid, sid, date, loc.getLatitude(), loc.getLongitude(), Math.round(loc.getAccuracy()), Math.round(dist), ok ? "true" : "false", now);
+            patch(project, token, "checkins/" + id, "_k,bid,sid,date,lat,lng,acc,dist,ok,ut,src", json);
+            if (located) {
+                String live = String.format(Locale.US,
+                    "{\"fields\":{\"_k\":{\"stringValue\":\"%s\"},\"sid\":{\"stringValue\":\"%s\"},\"bid\":{\"stringValue\":\"%s\"},"
+                        + "\"lat\":{\"doubleValue\":%.6f},\"lng\":{\"doubleValue\":%.6f},\"acc\":{\"integerValue\":\"%d\"},\"ut\":{\"integerValue\":\"%d\"}}}",
+                    sid, sid, bid, loc.getLatitude(), loc.getLongitude(), Math.round(loc.getAccuracy()), now);
+                patch(project, token, "live/" + sid, "_k,sid,bid,lat,lng,acc,ut", live);
+            }
+        }
+    }
+
+    static double meters(double lat1, double lon1, double lat2, double lon2) {
+        double r = 6371000.0;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+            + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        return 2 * r * Math.asin(Math.min(1.0, Math.sqrt(a)));
+    }
+
+    private Location fix(Context ctx) {
+        LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
+        Location best = null;
+        long now = System.currentTimeMillis();
+        try {
+            String[] provs = {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
+            for (String pv : provs) {
+                if (lm.isProviderEnabled(pv)) {
+                    Location l = lm.getLastKnownLocation(pv);
+                    if (l != null && (best == null || l.getTime() > best.getTime())) {
+                        best = l;
+                    }
+                }
+            }
+        } catch (SecurityException e) {
+            return null;
+        }
+        if (best != null && now - best.getTime() < 120000L) {
+            return best;
+        }
+        final Location[] out = new Location[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        HandlerThread ht = new HandlerThread("sga-loc");
+        ht.start();
+        LocationListener ls = new LocationListener() {
+            @Override
+            public void onLocationChanged(Location x) {
+                out[0] = x;
+                latch.countDown();
+            }
+
+            @Override
+            public void onProviderEnabled(String provider) {
+            }
+
+            @Override
+            public void onProviderDisabled(String provider) {
+            }
+
+            @Override
+            public void onStatusChanged(String provider, int status, Bundle extras) {
+            }
+        };
+        try {
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 0L, 0f, ls, ht.getLooper());
+            }
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, ls, ht.getLooper());
+            }
+            latch.await(9, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            // use whatever we have
+        } finally {
+            try {
+                lm.removeUpdates(ls);
+            } catch (Exception e) {
+                // ignore
+            }
+            ht.quit();
+        }
+        return out[0] != null ? out[0] : best;
+    }
+
+    private static String read(HttpURLConnection c, boolean ok) throws Exception {
+        java.io.InputStream is = ok ? c.getInputStream() : c.getErrorStream();
+        if (is == null) {
+            return "";
+        }
+        java.util.Scanner s = new java.util.Scanner(is, "UTF-8").useDelimiter("\\A");
+        String t = s.hasNext() ? s.next() : "";
+        is.close();
+        return t;
+    }
+
+    private static String refreshToken(String apiKey, String refresh) {
+        if (apiKey.isEmpty() || refresh.isEmpty()) {
+            return "";
+        }
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL("https://securetoken.googleapis.com/v1/token?key=" + apiKey).openConnection();
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+            OutputStream os = c.getOutputStream();
+            os.write(("grant_type=refresh_token&refresh_token=" + refresh).getBytes(StandardCharsets.UTF_8));
+            os.close();
+            String txt = read(c, c.getResponseCode() == 200);
+            Matcher m = Pattern.compile("\"id_token\"\\s*:\\s*\"([^\"]+)\"").matcher(txt);
+            c.disconnect();
+            return m.find() ? m.group(1) : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static void patch(String project, String token, String path, String fields, String json) {
+        try {
+            StringBuilder mask = new StringBuilder("?");
+            for (String f : fields.split(",")) {
+                mask.append("updateMask.fieldPaths=").append(f).append("&");
+            }
+            URL u = new URL("https://firestore.googleapis.com/v1/projects/" + project + "/databases/(default)/documents/" + path + mask);
+            HttpURLConnection c = (HttpURLConnection) u.openConnection();
+            c.setRequestMethod("POST");
+            c.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("Authorization", "Bearer " + token);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setDoOutput(true);
+            OutputStream os = c.getOutputStream();
+            os.write(json.getBytes(StandardCharsets.UTF_8));
+            os.close();
+            c.getResponseCode();
+            c.disconnect();
+        } catch (Exception e) {
+            // the next scheduled check will try again
+        }
+    }
+
+    private static boolean hasLocateRequest(String project, String token, String sid, long now) {
+        try {
+            String body = "{\"structuredQuery\":{\"from\":[{\"collectionId\":\"locreq\"}],\"where\":{\"fieldFilter\":{\"field\":{\"fieldPath\":\"sid\"},\"op\":\"EQUAL\",\"value\":{\"stringValue\":\"" + sid + "\"}}}}}";
+            URL u = new URL("https://firestore.googleapis.com/v1/projects/" + project + "/databases/(default)/documents:runQuery");
+            HttpURLConnection c = (HttpURLConnection) u.openConnection();
+            c.setRequestMethod("POST");
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("Authorization", "Bearer " + token);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setDoOutput(true);
+            OutputStream os = c.getOutputStream();
+            os.write(body.getBytes(StandardCharsets.UTF_8));
+            os.close();
+            String txt = read(c, c.getResponseCode() == 200);
+            c.disconnect();
+            Matcher m = Pattern.compile("\"until\"\\s*:\\s*\\{\\s*\"integerValue\"\\s*:\\s*\"(\\d+)\"").matcher(txt);
+            while (m.find()) {
+                if (Long.parseLong(m.group(1)) > now) {
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            // treat as no request
+        }
+        return false;
+    }
+}

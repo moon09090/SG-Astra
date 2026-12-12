@@ -2,7 +2,7 @@
 // this file mirrors every change to Firestore and applies other phones' changes live.
 const Sync=(()=>{
 const ADMIN="sgastra1888@gmail.com";
-const KEYF={teachers:"id",students:"id",batches:"id",hw:"id",tests:"id",lib:"id",tt:"id",ev:"id",todo:"id",ann:0,fees:0,doubts:0,refs:0,log:0,reports:0,delreq:0,sos:0};
+const KEYF={teachers:"id",students:"id",batches:"id",hw:"id",tests:"id",lib:"id",tt:"id",ev:"id",todo:"id",ann:0,fees:0,doubts:0,refs:0,log:0,reports:0,delreq:0,sos:0,checkins:0,locreq:0,live:0};
 const SPLIT={students:["phone","pp","s"],teachers:["phone","t"]};
 const SHARED=["teachers","students","batches","hw","tests","lib","tt","ev","ann"];
 let setExists=false,on=false,busy=false,unsubs=[],last={},lastC={},lastAtt={},lastSet={},cont={},oc=0,rt=0,booted=false;
@@ -48,9 +48,9 @@ function pushColl(c){
   if(sp){const ck=sp[sp.length-1]+"_"+k;F().deleteDoc(F().doc("contacts",ck)).catch(()=>{});LC.delete(ck)}}
 }
 const attId=k=>encodeURIComponent(k).replace(/%/g,"~");
-function pushAtt(){
- for(const k of Object.keys(db.att||{}))if(lastAtt[k]!==db.att[k]){track(F().setDoc(F().doc("att",attId(k)),{k,v:db.att[k]}));lastAtt[k]=db.att[k]}
- for(const k of Object.keys(lastAtt))if(!(k in (db.att||{}))){track(F().deleteDoc(F().doc("att",attId(k))));delete lastAtt[k]}}
+function pushAtt(){const A=db.att||{},SR=db.atts||(db.atts={});
+ for(const k of Object.keys(A)){const sig=A[k]+"|"+(SR[k]||"");if(lastAtt[k]!==sig){track(F().setDoc(F().doc("att",attId(k)),{k,v:A[k],s:SR[k]||""}));lastAtt[k]=sig}}
+ for(const k of Object.keys(lastAtt))if(!(k in A)){track(F().deleteDoc(F().doc("att",attId(k))));delete lastAtt[k];delete SR[k]}}
 function pushSet(){if(S.r!="admin")return;const cur=clone(db.set);if(JSON.stringify(cur)==JSON.stringify(lastSet))return;
  const ref=F().doc("meta","settings");
  if(!setExists){track(F().setDoc(ref,cur,{merge:true}));setExists=true}else upd(ref,lastSet,cur);
@@ -64,7 +64,7 @@ function mergeContacts(){const c={students:"s",teachers:"t"};
 function applyColl(c,snap){const items=[],L=new Map();
  snap.forEach(d=>{const o=d.data();items.push(o);const cur=clone(o);if(SPLIT[c])SPLIT[c].slice(0,-1).forEach(f=>delete cur[f]);L.set(d.id,cur)});
  items.sort((a,b)=>(a._o||0)-(b._o||0));db[c]=items;last[c]=L;mergeContacts()}
-function applyAtt(snap){const a={};snap.forEach(d=>{const o=d.data();a[o.k]=o.v});db.att=a;lastAtt=Object.assign({},a)}
+function applyAtt(snap){const a={},s={};snap.forEach(d=>{const o=d.data();a[o.k]=o.v;if(o.s)s[o.k]=o.s});db.att=a;db.atts=s;lastAtt={};for(const k in a)lastAtt[k]=a[k]+"|"+(s[k]||"")}
 function softRender(){clearTimeout(rt);rt=setTimeout(()=>{if(!S.r||S.r=="lang"||S.r=="py"||S.r=="hub")return;
  const el=document.activeElement,vals={},rad=[];
  document.querySelectorAll("#app input,#app textarea,#app select").forEach(x=>{
@@ -83,18 +83,18 @@ function listen(role,pid){
  SHARED.forEach(c=>add(F().coll(c),s=>applyColl(c,s)));
  add(F().coll("att"),applyAtt);
  add(F().doc("meta","settings"),s=>{setExists=s.exists();if(setExists)Object.assign(db.set,s.data());lastSet=clone(db.set)});
- if(staff){add(F().coll("sos"),s=>applyColl("sos",s));add(F().coll("doubts"),s=>applyColl("doubts",s));
+ if(staff){add(F().coll("checkins"),s=>applyColl("checkins",s));add(F().coll("locreq"),s=>applyColl("locreq",s));add(F().coll("live"),s=>applyColl("live",s));add(F().coll("sos"),s=>applyColl("sos",s));add(F().coll("doubts"),s=>applyColl("doubts",s));
   add(F().coll("contacts"),s=>{cont={};s.forEach(d=>{cont[d.id]=d.data()});mergeContacts()})}
  else add(q("doubts","sid",pid),s=>applyColl("doubts",s));
  if(role=="admin"){add(F().coll("fees"),s=>applyColl("fees",s));add(F().coll("refs"),s=>applyColl("refs",s));add(F().coll("log"),s=>applyColl("log",s));add(F().coll("reports"),s=>applyColl("reports",s));add(F().coll("delreq"),s=>applyColl("delreq",s))}
  else{add(q("log","id",pid),s=>applyColl("log",s));
   if(role=="student"||role=="parent")add(q("fees","sid",pid),s=>applyColl("fees",s));
-  if(role=="student")add(q("sos","sid",pid),s=>applyColl("sos",s));
+  if(role=="student"){add(q("sos","sid",pid),s=>applyColl("sos",s));add(q("checkins","sid",pid),s=>applyColl("checkins",s));add(q("locreq","sid",pid),s=>applyColl("locreq",s))}
   if(role=="student"){add(q("todo","u",pid),s=>applyColl("todo",s));add(q("refs","by",pid),s=>applyColl("refs",s))}}
  return Promise.race([Promise.all(P),new Promise(r=>setTimeout(r,12000))])}
 
 function reset(){unsubs.forEach(u=>{try{u()}catch(e){}});unsubs=[];last={};lastC={};lastAtt={};lastSet={};cont={};
- Object.keys(KEYF).forEach(c=>{db[c]=[]});db.att={};setExists=false}
+ Object.keys(KEYF).forEach(c=>{db[c]=[]});db.att={};db.atts={};setExists=false}
 async function enter(t){
  busy=true;
  try{const u=F().auth.currentUser,email=(u.email||"").toLowerCase();let role,pid;

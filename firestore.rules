@@ -70,6 +70,20 @@ service cloud.firestore {
       allow create: if member() && request.resource.data.by == pid();
       allow delete: if isAdmin();
     }
+    match /checkins/{id} {
+      allow read: if staff() || (member() && resource.data.sid == pid());
+      allow create, update: if role() == 'student' && request.resource.data.sid == pid();
+      allow delete: if staff();
+    }
+    match /locreq/{id} {
+      allow read: if staff() || (member() && resource.data.sid == pid());
+      allow create, update, delete: if staff();
+    }
+    match /live/{id} {
+      allow read: if staff();
+      allow create, update: if role() == 'student' && request.resource.data.sid == pid();
+      allow delete: if staff() || (role() == 'student' && resource.data.sid == pid());
+    }
     match /sos/{id} {
       allow read: if staff() || (role() == 'student' && resource.data.sid == pid());
       allow create: if role() == 'student' && request.resource.data.sid == pid() && request.resource.data.status == 'active';
